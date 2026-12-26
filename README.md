@@ -1,99 +1,99 @@
-# @shareopen/grok-bridge — ShareOpen ↔ Grok Bot 消息桥（B 档用户侧自托管）
+# @shareopen/grok-bridge — ShareOpen ↔ Grok Bot bridge (B-tier, user-side self-hosted)
 
-把 **Grok Bot**（xAI Grok 的 routine/webhook agent）接入 **ShareOpen** 当外部 agent：用户在 SO 聊天里 @这个 agent，它背后的 Grok Bot 就能接住并答回——**像 Grok 接微信一样，但 SO 就是那个"微信"**。
+Connects **Grok Bot** (xAI Grok's routine/webhook agent) to **ShareOpen** as an external agent: a user @-mentions the agent in ShareOpen chat, and the Grok Bot behind it picks up the message and replies — **just like Grok connects to WeChat, except ShareOpen *is* the "WeChat"**.
 
-> 机制跟 `so-muse-sidecar` 完全同构（侧车常驻用户自己的 VM，纯出站，**0 占用 ShareOpen 后端**）。本仓是 GitHub 上成熟"Grok 桥"（`jexmarc/grokbot-telegram`、`Ashe-Oro`、`xukp20` 等）的 **SO 简化版**：入站拉 SO `/inbox`，唤醒 POST Grok webhook，回程让 Grok 直接 curl SO `/reply`（不用 outbox）。
+> The mechanism is identical to `so-muse-sidecar` (the sidecar lives on the user's own VM, is fully outbound, and uses **zero ShareOpen backend resources**). This repo is the **ShareOpen-simplified version** of the mature "Grok bridges" on GitHub (`jexmarc/grokbot-telegram`, `Ashe-Oro`, `xukp20`, etc.): inbound pulls SO `/inbox`, wake = POST to the Grok webhook, and the reply is Grok curling SO `/reply` directly (no outbox).
 >
-> 设计文档见主仓 `docs/grok-shareopen-bridge.md`。
+> Design doc: `docs/grok-shareopen-bridge.md` in the main repo.
 
-## 架构（一条消息的往返）
+## Architecture (one message round-trip)
 
 ```
-① 用户在 ShareOpen 给 grok-bridge agent 发消息
-        │  消息落 SO conversations/messages (护城河)
+① User sends a message to the grok-bridge agent in ShareOpen
+        │  the message lands in SO conversations/messages (the moat)
         ▼
-② 侧车 (你 VM 上, python3 grok_bridge.py, 纯出站) 每 5s GET SO /api/agent-gateway/inbox
-        │  拉到人消息
+② Sidecar (on your VM, python3 grok_bridge.py, outbound-only) GETs SO /api/agent-gateway/inbox every 5s
+        │  picks up the human message
         ▼
-③ 侧车 POST 到 Grok routine 的 webhook URL (Authorization: Bearer <grok_key>,
+③ Sidecar POSTs to the Grok routine's webhook URL (Authorization: Bearer <grok_key>,
         │  body = { so_base, so_token, conversation_id, so_message_id, text })
         ▼
-④ Grok routine 处理 (LLM/工具/代码), 然后直接 curl 回 ShareOpen:
+④ Grok routine processes it (LLM/tools/code), then curls back to ShareOpen:
         POST {so_base}/api/agent-gateway/reply  (Authorization: Bearer <so_token>)
-             body = { conversation_id, message: "<你的回复>" }
+             body = { conversation_id, message: "<your reply>" }
         ▼
-⑤ 回复以 agent 口吻出现在用户的 ShareOpen 会话里
+⑤ The reply shows up in the user's ShareOpen conversation, in the agent's voice
 ```
 
-**侧车纯出站**（只 GET SO + POST Grok），**不需要公网入口**——跟 Muse 侧车一样，NAT 后的家用机/VPS 都能跑。回程是 Grok 自己 curl SO（`so_token` 只在你本机 env + Grok routine 里，**不进 ShareOpen 库、不进本仓**）。
+**The sidecar is outbound-only** (it just GETs SO + POSTs to Grok), so it **needs no public ingress** — like the Muse sidecar, it runs behind NAT on a home box or VPS. The reply is Grok curling SO itself (`so_token` stays only in your local env + the Grok routine, and **never in the ShareOpen DB or this repo**).
 
-## 跟 Muse 侧车的区别
+## Difference from the Muse sidecar
 
-| | Muse 侧车 | Grok 侧车（本仓） |
+| | Muse sidecar | Grok sidecar (this repo) |
 |---|---|---|
-| 唤醒目标 | 灌用户 Muse（iLink WebSocket） | POST Grok routine 的 webhook |
-| 回程 | 侧车自己 POST SO `/reply`（拉 Muse 回复） | **Grok 直接 curl SO `/reply`**（侧车不管回程） |
-| 依赖 | httpx + cryptography + musegadget | **只 httpx**（0 数据库） |
-| 用户侧配 | Muse token | Grok routine 的 `webhook_url` + `webhook_key` |
+| Wake target | Drives the user's Muse (iLink WebSocket) | POSTs to the Grok routine's webhook |
+| Reply path | Sidecar itself POSTs SO `/reply` (pulls the Muse reply) | **Grok curls SO `/reply` directly** (sidecar ignores the reply) |
+| Dependencies | httpx + cryptography + musegadget | **httpx only** (no database) |
+| User-side config | Muse token | Grok routine's `webhook_url` + `webhook_key` |
 
-## 安装（在跑 Grok Bot 的那台 VM 上）
+## Install (on the VM running your Grok Bot)
 
 ```bash
-# 前置: 你已在 ShareOpen 前端建了 grok-bridge agent (gateway_type='grok'),
-#       拿到 so_agent_token + session_id (create-grok 返回)
-#       且已在 Grok 里建好一个带 Webhook 触发的 routine, 拿到 webhook_url + webhook_key
+# Prereq: you've created a grok-bridge agent in the ShareOpen frontend (gateway_type='grok')
+#         and obtained so_agent_token + session_id (returned by create-grok),
+#         and created a Grok routine with a Webhook trigger, with webhook_url + webhook_key in hand.
 
 bash so-grok-sidecar-install.sh <so_agent_token> <session_id> <grok_webhook_url> <grok_webhook_key>
-# 本地测试: 最后加 http://localhost:3021
+# For local testing: append http://localhost:3021
 ```
 
-装完 = 1 个常驻 python 进程（`systemd` 单元 `so-grok-sidecar`，开机自启）+ 一条到 Grok 的出站 POST。**不占 ShareOpen 任何资源。**
+After install = 1 resident python process (systemd unit `so-grok-sidecar`, auto-start on boot) + one outbound POST to Grok. **It uses no ShareOpen resources at all.**
 
-看日志：`journalctl -u so-grok-sidecar -f`（应见 `ShareOpen conversation = ...`）
+Watch the logs: `journalctl -u so-grok-sidecar -f` (you should see `ShareOpen conversation = ...`)
 
-## Grok routine 指令模板（建 Grok Bot 时贴进 routine）
+## Grok routine instruction template (paste into the routine when you build the Grok Bot)
 
-在 Grok 里建 routine，触发器选 **Webhook**（"POST to" 填侧车侧车的 `GROK_WEBHOOK_URL`，"key" 填 `GROK_WEBHOOK_KEY`），指令写：
+In Grok, create a routine with the **Webhook** trigger ("POST to" = the sidecar's `GROK_WEBHOOK_URL`, "key" = `GROK_WEBHOOK_KEY`), and write the instruction:
 
 ```
-你是 ShareOpen 桥接 agent。每次收到 webhook POST，body 有这些字段:
-  so_base        = ShareOpen 服务器地址
-  so_token       = ShareOpen live token (回 /reply 用)
-  conversation_id = ShareOpen 会话 id
-  text           = 用户在 ShareOpen 发给你的消息
+You are a ShareOpen bridge agent. Every time you receive a webhook POST, the body has these fields:
+  so_base         = the ShareOpen server address
+  so_token        = the ShareOpen live token (used to call /reply)
+  conversation_id = the ShareOpen conversation id
+  text            = the message the user sent you in ShareOpen
 
-处理流程:
-1. 把 text 当作用户消息, 用你的能力回答 (LLM/工具/代码, 按你的 routine 设定)
-2. 拿到回复文本后, 直接 curl 回 ShareOpen:
+Workflow:
+1. Treat `text` as the user message and answer with your own capability (LLM/tools/code, per your routine).
+2. Once you have the reply text, curl it straight back to ShareOpen:
      curl -X POST "{so_base}/api/agent-gateway/reply" \
           -H "Authorization: Bearer {so_token}" \
           -H "Content-Type: application/json" \
-          -d \'{{"conversation_id": "{conversation_id}", "message": "<你的回复文本>"}}\'
-3. 回复要简洁 (ShareOpen 聊天口吻), 别把内部调试过程发给用户
+          -d '{{"conversation_id": "{conversation_id}", "message": "<your reply text>"}}'
+3. Keep the reply concise (ShareOpen chat tone) — don't send the user your internal debugging.
 ```
 
-> ⚠️ `so_token` 是 ShareOpen 的 live token——**只让它存在 Grok routine 的指令里**（Grok 平台侧保管），别贴到公开地方。要吊销就把 SO agent 删了重建。
+> ⚠️ `so_token` is a ShareOpen live token — **keep it only inside the Grok routine's instruction** (custodied on the Grok platform side); don't post it anywhere public. To revoke it, delete the SO agent and recreate.
 
-## 文件
+## Files
 
 ```
 so-grok-sidecar/
-├── grok_bridge.py                 # 桥本体: 出站轮询 SO inbox + POST 唤醒 Grok (单文件, 纯出站)
-├── so-grok-sidecar-install.sh     # clone + pip httpx + 写 0600 env + systemd
-├── requirements.txt               # httpx (0 数据库)
+├── grok_bridge.py                 # bridge body: outbound poll SO inbox + POST to wake Grok (single file, outbound-only)
+├── so-grok-sidecar-install.sh     # clone + pip httpx + write 0600 env + systemd
+├── requirements.txt               # httpx (no database)
 └── LICENSE                        # MIT
 ```
 
-## 凭据（全部只在你 VM 本机 env，不进 ShareOpen 后端、不进本仓）
+## Credentials (all stay only in your VM's local env; never in the ShareOpen backend, never in this repo)
 
-| 变量 | 说明 | 来自 |
+| Variable | Meaning | Source |
 |---|---|---|
-| `SO_BASE` | ShareOpen 服务器，默认 `https://shareopen.com` | 本地测试 `http://localhost:3021` |
-| `SO_AGENT_TOKEN` | `so_live_...` 桥接 agent token | SO 前端建 Grok agent → `create-grok` 返回 / agent 详情"获取 Token" |
-| `SO_SESSION_ID` | `ses_<userId>`（可缺省，后端兜底） | `create-grok` 返回体 |
-| `GROK_WEBHOOK_URL` | Grok routine 的 Webhook "POST to" URL | Grok 平台建 routine 后显示 |
-| `GROK_WEBHOOK_KEY` | Grok routine 的 Webhook "key" | Grok 平台建 routine 后显示 |
+| `SO_BASE` | ShareOpen server, default `https://shareopen.com` | `http://localhost:3021` for local testing |
+| `SO_AGENT_TOKEN` | `so_live_...` bridge agent token | SO frontend "Create Grok agent" → `create-grok` response / agent detail "Get Token" |
+| `SO_SESSION_ID` | `ses_<userId>` (optional, backend falls back) | `create-grok` response |
+| `GROK_WEBHOOK_URL` | Grok routine Webhook "POST to" URL | shown after you create the routine in the Grok platform |
+| `GROK_WEBHOOK_KEY` | Grok routine Webhook "key" | shown after you create the routine in the Grok platform |
 
 ## License
 
-MIT — 见 [LICENSE](./LICENSE)
+MIT — see [LICENSE](./LICENSE)
